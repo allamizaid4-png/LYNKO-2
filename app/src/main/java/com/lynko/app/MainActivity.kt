@@ -598,10 +598,10 @@ private fun ChatsScreen(modifier: Modifier = Modifier, onOpenChat: (UserProfile)
             LazyColumn {
                 items(conversations, key = { it.id }) { conversation ->
                     Card(
-                        Modifier.fillMaxWidth().padding(vertical = 5.dp),
+                        onClick = { onOpenChat(conversation.friend) },
+                        modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
                         shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(containerColor = Color.White),
-                        onClick = { onOpenChat(conversation.friend) }
+                        colors = CardDefaults.cardColors(containerColor = Color.White)
                     ) {
                         Row(Modifier.fillMaxWidth().padding(14.dp),
                             verticalAlignment = Alignment.CenterVertically) {
