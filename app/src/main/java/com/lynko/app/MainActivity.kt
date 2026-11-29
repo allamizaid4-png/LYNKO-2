@@ -374,10 +374,7 @@ private fun AuthScreen(
             Text(if (create) "لديك حساب؟ سجل الدخول" else "مستخدم جديد؟ أنشئ حساباً")
         }
     }
-}
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
+}@Composable
 private fun HomeScreen(selected: Tab, onSelect: (Tab) -> Unit, onLogout: () -> Unit) {
     val db = remember { FirebaseFirestore.getInstance() }
     val uid = FirebaseAuth.getInstance().currentUser?.uid
@@ -757,8 +754,7 @@ private fun ChatScreen(target: ChatTarget, modifier: Modifier = Modifier) {
                 placeholder = { Text("اكتب رسالة...") },
                 shape = RoundedCornerShape(24.dp), maxLines = 4, enabled = !sending
             )
-            Spacer(Modifier.width(8.dp))
-            IconButton(
+            Spacer(Modifier.width(8.dp))            IconButton(
                 onClick = { sendMessage() },
                 enabled = text.isNotBlank() && !sending,
                 modifier = Modifier.size(48.dp).background(
@@ -1093,6 +1089,10 @@ private fun OwnerPanel(modifier: Modifier = Modifier) {
     var busy by remember { mutableStateOf(false) }
     var maintenance by remember { mutableStateOf(false) }
     var users by remember { mutableStateOf<List<AdminUser>>(emptyList()) }
+    var bannedUsers by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var mutedUsers by remember { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var userSearch by remember { mutableStateOf("") }
+    var selectedUser by remember { mutableStateOf<AdminUser?>(null) }
     var logs by remember { mutableStateOf<List<AdminLog>>(emptyList()) }
 
     DisposableEffect(Unit) {
@@ -1107,6 +1107,18 @@ private fun OwnerPanel(modifier: Modifier = Modifier) {
                         doc.getString("email") ?: "")
                 } ?: emptyList()
             }
+        val bansListener = db.collection("bans").whereEqualTo("active", true)
+            .addSnapshotListener { snapshot, _ ->
+                bannedUsers = snapshot?.documents?.map { doc ->
+                    doc.id to (doc.getString("reason") ?: "بدون سبب")
+                } ?: emptyList()
+            }
+        val mutesListener = db.collection("mutes").whereEqualTo("active", true)
+            .addSnapshotListener { snapshot, _ ->
+                mutedUsers = snapshot?.documents?.map { doc ->
+                    doc.id to (doc.getString("reason") ?: "بدون سبب")
+                } ?: emptyList()
+            }
         val logsListener = db.collection("adminLogs").limit(30)
             .addSnapshotListener { snapshot, _ ->
                 logs = snapshot?.documents?.map { doc ->
@@ -1117,11 +1129,11 @@ private fun OwnerPanel(modifier: Modifier = Modifier) {
         onDispose {
             configListener.remove()
             usersListener.remove()
+            bansListener.remove()
+            mutesListener.remove()
             logsListener.remove()
         }
-    }
-
-    fun updateUserStatus(collection: String, active: Boolean, action: String) {
+    }    fun updateUserStatus(collection: String, active: Boolean, action: String) {
         val id = targetUid.trim()
         if (id.isBlank()) {
             status = "أدخل UID المستخدم أولاً."
@@ -1313,24 +1325,107 @@ private fun OwnerPanel(modifier: Modifier = Modifier) {
 
             item {
                 OwnerSectionCard("المستخدمون — أول 100 حساب") {
-                    Text("عدد الحسابات المعروضة: ${users.size}",
+                    OutlinedTextField(
+                        value = userSearch,
+                        onValueChange = { userSearch = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("ابحث بالاسم أو البريد أو UID") },
+                        singleLine = true,
+                        colors = ownerFieldColors()
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    val filteredUsers = users.filter { user ->
+                        user.username.contains(userSearch, ignoreCase = true) ||
+                            user.email.contains(userSearch, ignoreCase = true) ||
+                            user.uid.contains(userSearch, ignoreCase = true)
+                    }
+                    Text("النتائج: ${filteredUsers.size} من ${users.size}",
                         color = RoyalGold, fontSize = 13.sp)
                     Spacer(Modifier.height(8.dp))
-                    if (users.isEmpty()) Text("لا توجد حسابات أو تعذر تحميلها.",
-                        color = Color.LightGray)
-                    users.forEach { user ->
+                    if (filteredUsers.isEmpty()) {
+                        Text("لا توجد نتائج مطابقة أو تعذر تحميل الحسابات.",
+                            color = Color.LightGray)
+                    }
+                    filteredUsers.forEach { user ->
                         Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
                             Text(user.username, color = Color.White, fontWeight = FontWeight.SemiBold)
-                            Text(user.email, color = Color.LightGray, fontSize = 12.sp)
+                            if (user.email.isNotBlank()) {
+                                Text(user.email, color = Color.LightGray, fontSize = 12.sp)
+                            }
                             Text(user.uid, color = RoyalGold, fontSize = 10.sp)
-                            TextButton(
-                                onClick = {
-                                    targetUid = user.uid
-                                    status = "تم اختيار المستخدم."
-                                },
-                                contentPadding = PaddingValues(0.dp)
-                            ) { Text("اختيار هذا المستخدم", color = RoyalGold) }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(
+                                    onClick = {
+                                        targetUid = user.uid
+                                        selectedUser = user
+                                        status = "تم اختيار المستخدم."
+                                    },
+                                    contentPadding = PaddingValues(0.dp)
+                                ) { Text("اختيار للإدارة", color = RoyalGold) }
+                                TextButton(
+                                    onClick = { selectedUser = user },
+                                    contentPadding = PaddingValues(0.dp)
+                                ) { Text("التفاصيل", color = Color.LightGray) }
+                            }
                             HorizontalDivider(color = Color(0xFF3A3A3A))
+                        }
+                    }
+                    selectedUser?.let { user ->
+                        Spacer(Modifier.height(8.dp))
+                        Text("تفاصيل الحساب المحدد", color = RoyalGold,
+                            fontWeight = FontWeight.Bold)
+                        Text("الاسم: ${user.username}", color = Color.White)
+                        Text("البريد: ${user.email.ifBlank { "غير متوفر" }}",
+                            color = Color.LightGray)
+                        Text("UID: ${user.uid}", color = Color.LightGray, fontSize = 11.sp)
+                        TextButton(onClick = { selectedUser = null }) {
+                            Text("إغلاق التفاصيل", color = RoyalGold)
+                        }
+                    }
+                }
+            }
+
+            item {
+                OwnerSectionCard("قوائم الحظر والكتم") {
+                    Text("المحظورون: ${bannedUsers.size}",
+                        color = Color(0xFFFF7777), fontWeight = FontWeight.SemiBold)
+                    if (bannedUsers.isEmpty()) {
+                        Text("لا يوجد مستخدمون محظورون حالياً.",
+                            color = Color.LightGray, fontSize = 12.sp)
+                    } else {
+                        bannedUsers.forEach { (uid, why) ->
+                            Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                                Text(uid, color = Color.White, fontSize = 11.sp)
+                                Text("السبب: $why", color = Color.LightGray, fontSize = 11.sp)
+                                TextButton(onClick = {
+                                    targetUid = uid
+                                    status = "تم وضع UID المحظور في حقل الإدارة."
+                                }, contentPadding = PaddingValues(0.dp)) {
+                                    Text("اختيار لفك الحظر", color = RoyalGold)
+                                }
+                                HorizontalDivider(color = Color(0xFF3A3A3A))
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(10.dp))
+                    Text("المكتومون: ${mutedUsers.size}",
+                        color = RoyalGold, fontWeight = FontWeight.SemiBold)
+                    if (mutedUsers.isEmpty()) {
+                        Text("لا يوجد مستخدمون مكتومون حالياً.",
+                            color = Color.LightGray, fontSize = 12.sp)
+                    } else {
+                        mutedUsers.forEach { (uid, why) ->
+                            Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+                                Text(uid, color = Color.White, fontSize = 11.sp)
+                                Text("السبب: $why", color = Color.LightGray, fontSize = 11.sp)
+                                TextButton(onClick = {
+                                    targetUid = uid
+                                    status = "تم وضع UID المكتوم في حقل الإدارة."
+                                }, contentPadding = PaddingValues(0.dp)) {
+                                    Text("اختيار لإلغاء الكتم", color = RoyalGold)
+                                }
+                                HorizontalDivider(color = Color(0xFF3A3A3A))
+                            }
                         }
                     }
                 }
