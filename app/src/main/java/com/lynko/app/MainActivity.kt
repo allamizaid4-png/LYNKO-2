@@ -675,164 +675,6 @@ private fun HomeScreen(
     }
 }
 
-@Composable
-private fun ChatsScreen(
-    onOpenChat: (LynkoUser, String) -> Unit
-) {
-    val db = remember { FirebaseFirestore.getInstance() }
-    val uid = FirebaseAuth.getInstance().currentUser?.uid
-
-    var conversations by remember {
-        mutableStateOf<List<LynkoConversation>>(emptyList())
-    }
-    var loading by remember { mutableStateOf(true) }
-    var error by remember { mutableStateOf<String?>(null) }
-
-    DisposableEffect(uid) {
-        if (uid == null) {
-            loading = false
-            onDispose { }
-        } else {
-            val listener = db.collection("conversations")
-                .whereArrayContains("participants", uid)
-                .addSnapshotListener { snapshot, exception ->
-                    if (exception != null) {
-                        error = exception.localizedMessage
-                        loading = false
-                        return@addSnapshotListener
-                    }
-
-                    val docs = snapshot?.documents ?: emptyList()
-
-                    if (docs.isEmpty()) {
-                        conversations = emptyList()
-                        loading = false
-                    } else {
-                        val loaded = mutableListOf<LynkoConversation>()
-                        var remaining = docs.size
-
-                        docs.forEach { doc ->
-                            val participants =
-                                doc.get("participants") as? List<*>
-                            val friendId = participants
-                                ?.filterIsInstance<String>()
-                                ?.firstOrNull { it != uid }
-
-                            if (friendId == null) {
-                                remaining--
-                                if (remaining == 0) {
-                                    conversations = loaded
-                                    loading = false
-                                }
-                            } else {
-                                db.collection("publicProfiles")
-                                    .document(friendId)
-                                    .get()
-                                    .addOnSuccessListener { profile ->
-                                        loaded.add(
-                                            LynkoConversation(
-                                                doc.id,
-                                                friendId,
-                                                profile.getString("username")
-                                                    ?: "مستخدم LYNKO",
-                                                doc.getString("lastMessage") ?: ""
-                                            )
-                                        )
-                                        remaining--
-                                        if (remaining == 0) {
-                                            conversations = loaded
-                                            loading = false
-                                        }
-                                    }
-                                    .addOnFailureListener {
-                                        remaining--
-                                        if (remaining == 0) {
-                                            conversations = loaded
-                                            loading = false
-                                        }
-                                    }
-                            }
-                        }
-                    }
-                }
-
-            onDispose { listener.remove() }
-        }
-    }
-
-    Column(
-        Modifier
-            .fillMaxSize()
-            .padding(16.dp)
-    ) {
-        Text(
-            "المحادثات",
-            fontSize = 27.sp,
-            fontWeight = FontWeight.Bold
-        )
-
-        Spacer(Modifier.height(14.dp))
-
-        error?.let {
-            Text(it, color = MaterialTheme.colorScheme.error)
-        }
-
-        if (loading) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-        } else if (conversations.isEmpty()) {
-            EmptyState(
-                Icons.Default.Chat,
-                "لا توجد محادثات",
-                "ابدأ بإضافة أصدقاء ثم افتح محادثة جديدة."
-            )
-        } else {
-            LazyColumn {
-                items(conversations, key = { it.id }) { conversation ->
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(vertical = 5.dp),
-                        shape = RoundedCornerShape(15.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = Color.White
-                        ),
-                        onClick = {
-                            onOpenChat(
-                                LynkoUser(
-                                    conversation.friendId,
-                                    conversation.friendName
-                                ),
-                                conversation.id
-                            )
-                        }
-                    ) {
-                        Row(
-                            Modifier.padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Avatar()
-                            Spacer(Modifier.width(12.dp))
-                            Column(Modifier.weight(1f)) {
-                                Text(
-                                    conversation.friendName,
-                                    fontWeight = FontWeight.Bold
-                                )
-                                Text(
-                                    conversation.lastMessage.ifBlank {
-                                        "ابدأ المحادثة"
-                                    },
-                                    color = Muted,
-                                    fontSize = 13.sp
-                                )
-                            }
-                            Icon(Icons.Default.ChevronRight, null)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
 
 @Composable
 private fun ChatScreen(
@@ -842,10 +684,14 @@ private fun ChatScreen(
     val db = remember { FirebaseFirestore.getInstance() }
     val myId = FirebaseAuth.getInstance().currentUser?.uid ?: ""
 
-    var messages by remember { mutableStateOf<List<LynkoMessage>>(emptyList()) }
+    var messages by remember {
+        mutableStateOf<List<LynkoMessage>>(emptyList())
+    }
     var messageText by remember { mutableStateOf("") }
     var sending by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf<String?>(null) }
+
+    val listState = androidx.compose.foundation.lazy.rememberLazyListState()
 
     DisposableEffect(conversationId) {
         val listener = db.collection("conversations")
@@ -853,6 +699,7 @@ private fun ChatScreen(
             .collection("messages")
             .orderBy("createdAt")
             .addSnapshotListener { snapshot, exception ->
+
                 if (exception != null) {
                     error = exception.localizedMessage
                     return@addSnapshotListener
@@ -860,91 +707,229 @@ private fun ChatScreen(
 
                 messages = snapshot?.documents?.map { doc ->
                     LynkoMessage(
-                        doc.id,
-                        doc.getString("senderId") ?: "",
-                        doc.getString("text") ?: "",
-                        doc.getTimestamp("createdAt")
+                        id = doc.id,
+                        senderId = doc.getString("senderId") ?: "",
+                        text = doc.getString("text") ?: "",
+                        createdAt = doc.getTimestamp("createdAt")
                     )
                 } ?: emptyList()
             }
 
-        onDispose { listener.remove() }
+        onDispose {
+            listener.remove()
+        }
+    }
+
+    LaunchedEffect(messages.size) {
+        if (messages.isNotEmpty()) {
+            listState.animateScrollToItem(messages.lastIndex)
+        }
     }
 
     Column(
-        Modifier
+        modifier = Modifier
             .fillMaxSize()
-            .background(Paper)
+            .background(Color(0xFF0B0B0D))
     ) {
+
+        // منطقة الرسائل
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth()
-                .padding(12.dp),
-            reverseLayout = false
+                .padding(horizontal = 12.dp),
+            contentPadding = PaddingValues(
+                top = 16.dp,
+                bottom = 16.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+
+            if (messages.isEmpty()) {
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 100.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Icon(
+                            Icons.Default.Chat,
+                            contentDescription = null,
+                            tint = RoyalGold,
+                            modifier = Modifier.size(48.dp)
+                        )
+
+                        Spacer(Modifier.height(12.dp))
+
+                        Text(
+                            "ابدأ محادثتك مع ${friend.username}",
+                            color = Color.White,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+
+                        Spacer(Modifier.height(6.dp))
+
+                        Text(
+                            "أرسل أول رسالة عبر LYNKO",
+                            color = Color.Gray,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+            }
+
             items(messages, key = { it.id }) { message ->
+
                 val mine = message.senderId == myId
 
                 Row(
-                    Modifier.fillMaxWidth(),
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = if (mine) {
                         Arrangement.End
                     } else {
                         Arrangement.Start
-                    }
+                    },
+                    verticalAlignment = Alignment.Bottom
                 ) {
-                    Card(
-                        modifier = Modifier
-                            .widthIn(max = 290.dp)
-                            .padding(vertical = 4.dp),
-                        shape = RoundedCornerShape(16.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (mine) Ink else Color.White
-                        )
+
+                    if (!mine) {
+                        Avatar(30.dp)
+                        Spacer(Modifier.width(7.dp))
+                    }
+
+                    Column(
+                        modifier = Modifier.widthIn(max = 290.dp),
+                        horizontalAlignment = if (mine) {
+                            Alignment.End
+                        } else {
+                            Alignment.Start
+                        }
                     ) {
+
+                        Card(
+                            shape = RoundedCornerShape(
+                                topStart = 19.dp,
+                                topEnd = 19.dp,
+                                bottomStart = if (mine) 19.dp else 5.dp,
+                                bottomEnd = if (mine) 5.dp else 19.dp
+                            ),
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (mine) {
+                                    Color(0xFF302817)
+                                } else {
+                                    Color(0xFF252529)
+                                }
+                            ),
+                            border = if (mine) {
+                                androidx.compose.foundation.BorderStroke(
+                                    1.dp,
+                                    Color(0xFF80651D)
+                                )
+                            } else {
+                                null
+                            }
+                        ) {
+                            Text(
+                                text = message.text,
+                                modifier = Modifier.padding(
+                                    horizontal = 15.dp,
+                                    vertical = 11.dp
+                                ),
+                                color = Color.White,
+                                fontSize = 15.sp,
+                                lineHeight = 22.sp
+                            )
+                        }
+
+                        Spacer(Modifier.height(3.dp))
+
+                        val time = message.createdAt?.toDate()?.let {
+                            android.text.format.DateFormat.format(
+                                "hh:mm a",
+                                it
+                            ).toString()
+                        } ?: "..."
+
                         Text(
-                            message.text,
-                            modifier = Modifier.padding(12.dp),
-                            color = if (mine) Color.White else Ink
+                            text = time,
+                            color = Color.Gray,
+                            fontSize = 10.sp,
+                            modifier = Modifier.padding(
+                                horizontal = 5.dp
+                            )
                         )
                     }
                 }
             }
         }
 
+        // رسائل الخطأ
         error?.let {
             Text(
-                it,
-                color = MaterialTheme.colorScheme.error,
-                modifier = Modifier.padding(horizontal = 12.dp)
+                text = it,
+                color = Color(0xFFFF7777),
+                fontSize = 12.sp,
+                modifier = Modifier.padding(
+                    horizontal = 14.dp,
+                    vertical = 5.dp
+                )
             )
         }
 
+        // شريط كتابة الرسائل
         Row(
-            Modifier
+            modifier = Modifier
                 .fillMaxWidth()
-                .background(Color.White)
-                .padding(10.dp),
+                .background(Color(0xFF151518))
+                .padding(
+                    horizontal = 10.dp,
+                    vertical = 10.dp
+                ),
             verticalAlignment = Alignment.CenterVertically
         ) {
+
             OutlinedTextField(
                 value = messageText,
-                onValueChange = { messageText = it },
+                onValueChange = {
+                    messageText = it
+                },
                 modifier = Modifier.weight(1f),
-                placeholder = { Text("اكتب رسالة...") },
-                maxLines = 4
+                placeholder = {
+                    Text(
+                        "اكتب رسالتك...",
+                        color = Color.Gray
+                    )
+                },
+                maxLines = 4,
+                shape = RoundedCornerShape(18.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedTextColor = Color.White,
+                    unfocusedTextColor = Color.White,
+                    focusedBorderColor = RoyalGold,
+                    unfocusedBorderColor = Color(0xFF555555),
+                    cursorColor = RoyalGold,
+                    focusedContainerColor = Color(0xFF202024),
+                    unfocusedContainerColor = Color(0xFF202024)
+                )
             )
 
-            Spacer(Modifier.width(8.dp))
+            Spacer(Modifier.width(9.dp))
 
-            IconButton(
-                enabled = !sending && messageText.isNotBlank(),
+            FilledIconButton(
                 onClick = {
                     val text = messageText.trim()
-                    if (text.isBlank() || myId.isBlank()) return@IconButton
+
+                    if (
+                        text.isBlank() ||
+                        myId.isBlank() ||
+                        sending
+                    ) return@FilledIconButton
 
                     sending = true
+                    error = null
 
                     val data = hashMapOf<String, Any>(
                         "senderId" to myId,
@@ -957,28 +942,46 @@ private fun ChatScreen(
                         .collection("messages")
                         .add(data)
                         .addOnSuccessListener {
+
                             db.collection("conversations")
                                 .document(conversationId)
                                 .update(
                                     mapOf(
                                         "lastMessage" to text,
-                                        "lastMessageAt" to FieldValue.serverTimestamp()
+                                        "lastMessageAt" to
+                                            FieldValue.serverTimestamp()
                                     )
                                 )
+
                             messageText = ""
                             sending = false
                         }
                         .addOnFailureListener {
                             sending = false
                             error = it.localizedMessage
+                                ?: "تعذر إرسال الرسالة."
                         }
-                }
-            ) {
-                Icon(
-                    Icons.Default.Send,
-                    "إرسال",
-                    tint = Ink
+                },
+                enabled = messageText.isNotBlank() && !sending,
+                colors = IconButtonDefaults.filledIconButtonColors(
+                    containerColor = RoyalGold,
+                    contentColor = RoyalBlack,
+                    disabledContainerColor = Color(0xFF393939),
+                    disabledContentColor = Color.Gray
                 )
+            ) {
+                if (sending) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(21.dp),
+                        color = RoyalBlack,
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Icon(
+                        Icons.Default.Send,
+                        contentDescription = "إرسال"
+                    )
+                }
             }
         }
     }
