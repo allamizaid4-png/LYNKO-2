@@ -312,7 +312,6 @@ private fun AuthScreen(initialCreate: Boolean, onBack: () -> Unit, onSuccess: ()
     }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
