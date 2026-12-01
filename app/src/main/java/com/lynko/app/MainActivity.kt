@@ -37,6 +37,7 @@ import com.google.firebase.firestore.FieldValue
 import com.google.firebase.firestore.FirebaseFirestore
 import com.google.firebase.firestore.SetOptions
 import kotlinx.coroutines.delay
+import androidx.compose.ui.platform.LocalConfiguration
 
 private const val OWNER_UID = "GI84VVZ4KrUQwrZadp1puLJedsG3"
 
@@ -312,42 +313,135 @@ private fun AuthScreen(initialCreate: Boolean, onBack: () -> Unit, onSuccess: ()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
+
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun HomeScreen(selectedTab: AppTab, onTabSelected: (AppTab) -> Unit, onLogout: () -> Unit) {
+private fun HomeScreen(
+    selectedTab: AppTab,
+    onTabSelected: (AppTab) -> Unit,
+    onLogout: () -> Unit
+) {
     val uid = FirebaseAuth.getInstance().currentUser?.uid
     val isOwner = uid == OWNER_UID
+    val wideLayout = LocalConfiguration.current.screenWidthDp >= 700
+
     var activeFriend by remember { mutableStateOf<LynkoUser?>(null) }
     var activeConversation by remember { mutableStateOf<String?>(null) }
     var showOwner by remember { mutableStateOf(false) }
 
-    Scaffold(
-        topBar = {
-            CenterAlignedTopAppBar(
-                title = {
-                    Text(
-                        when { showOwner -> "OWNER ELITE"; activeFriend != null -> activeFriend!!.username; else -> "LYNKO" },
-                        fontWeight = FontWeight.Bold, letterSpacing = 1.5.sp,
-                        color = if (showOwner) RoyalGold else Ink
-                    )
-                },
-                navigationIcon = {
-                    if (showOwner || activeFriend != null) {
-                        IconButton(onClick = { showOwner = false; activeFriend = null; activeConversation = null }) {
-                            Icon(Icons.Default.ArrowBack, "رجوع")
-                        }
-                    } else BrandMark(Modifier.padding(start = 12.dp).size(34.dp))
-                },
-                actions = {
-                    if (isOwner && !showOwner && activeFriend == null) {
-                        IconButton(onClick = { showOwner = true }) { Icon(Icons.Default.Star, "OWNER ELITE", tint = RoyalGold) }
-                    }
-                    IconButton(onClick = onLogout) { Icon(Icons.Default.Logout, "تسجيل الخروج") }
+    fun openFriend(friend: LynkoUser) {
+        val myId = uid ?: return
+        val participants = listOf(myId, friend.uid).sorted()
+        val conversationId = participants.joinToString("_")
+
+        val ref = FirebaseFirestore.getInstance()
+            .collection("conversations")
+            .document(conversationId)
+
+        ref.get().addOnSuccessListener { document ->
+            if (document.exists()) {
+                activeFriend = friend
+                activeConversation = conversationId
+            } else {
+                val data = hashMapOf<String, Any>(
+                    "participants" to participants,
+                    "lastMessage" to "",
+                    "createdAt" to FieldValue.serverTimestamp(),
+                    "lastMessageAt" to FieldValue.serverTimestamp()
+                )
+
+                ref.set(data).addOnSuccessListener {
+                    activeFriend = friend
+                    activeConversation = conversationId
                 }
+            }
+        }
+    }
+
+    @Composable
+    fun TabContent() {
+        when (selectedTab) {
+            AppTab.Chats -> ChatsScreen { friend, conversationId ->
+                activeFriend = friend
+                activeConversation = conversationId
+            }
+
+            AppTab.Friends -> FriendsScreen { friend ->
+                openFriend(friend)
+            }
+
+            AppTab.Groups -> EmptyState(
+                Icons.Default.Groups,
+                "المجموعات",
+                "ستتوفر المجموعات في المرحلة القادمة."
             )
-        },
-        bottomBar = {
-            if (!showOwner && activeFriend == null) {
-                NavigationBar(containerColor = Color.White) {
+
+            AppTab.Profile -> ProfileScreen(onLogout)
+        }
+    }
+
+    if (showOwner) {
+        OwnerPanel()
+        return
+    }
+
+    if (wideLayout) {
+        Row(
+            Modifier
+                .fillMaxSize()
+                .background(ChatBackground)
+        ) {
+            // قائمة المحادثات والصفحات - الجهة اليسرى
+            Column(
+                Modifier
+                    .fillMaxHeight()
+                    .weight(0.40f)
+                    .background(Paper)
+            ) {
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .height(64.dp)
+                        .background(Color.White)
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BrandMark(Modifier.size(38.dp))
+
+                    Spacer(Modifier.width(10.dp))
+
+                    Text(
+                        "LYNKO",
+                        fontSize = 21.sp,
+                        fontWeight = FontWeight.Bold,
+                        letterSpacing = 2.sp,
+                        color = Ink,
+                        modifier = Modifier.weight(1f)
+                    )
+
+                    if (isOwner) {
+                        IconButton(onClick = { showOwner = true }) {
+                            Icon(
+                                Icons.Default.Star,
+                                "لوحة المالك",
+                                tint = RoyalGold
+                            )
+                        }
+                    }
+
+                    IconButton(onClick = onLogout) {
+                        Icon(Icons.Default.Logout, "تسجيل الخروج")
+                    }
+                }
+
+                Box(Modifier.weight(1f)) {
+                    TabContent()
+                }
+
+                NavigationBar(
+                    containerColor = Color.White,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
                     AppTab.values().forEach { tab ->
                         val icon = when (tab) {
                             AppTab.Chats -> Icons.Default.Chat
@@ -355,47 +449,181 @@ private fun HomeScreen(selectedTab: AppTab, onTabSelected: (AppTab) -> Unit, onL
                             AppTab.Groups -> Icons.Default.Groups
                             AppTab.Profile -> Icons.Default.Person
                         }
+
                         NavigationBarItem(
-                            selected = selectedTab == tab, onClick = { onTabSelected(tab) },
-                            icon = { Icon(icon, null) }, label = { Text(tab.title) }
+                            selected = selectedTab == tab,
+                            onClick = {
+                                onTabSelected(tab)
+                                activeFriend = null
+                                activeConversation = null
+                            },
+                            icon = { Icon(icon, null) },
+                            label = {
+                                Text(tab.title, fontSize = 10.sp)
+                            }
+                        )
+                    }
+                }
+            }
+
+            // فاصل بين القائمة والمحادثة
+            Box(
+                Modifier
+                    .fillMaxHeight()
+                    .width(1.dp)
+                    .background(Color(0xFF34343A))
+            )
+
+            // المحادثة - الجهة اليمنى
+            Box(
+                Modifier
+                    .fillMaxHeight()
+                    .weight(0.60f)
+                    .background(ChatBackground)
+            ) {
+                if (
+                    activeFriend != null &&
+                    activeConversation != null
+                ) {
+                    ChatScreen(
+                        activeFriend!!,
+                        activeConversation!!
+                    )
+                } else {
+                    Column(
+                        Modifier.fillMaxSize(),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Box(
+                            Modifier
+                                .size(100.dp)
+                                .background(
+                                    Color(0xFF202026),
+                                    CircleShape
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                Icons.Default.Forum,
+                                null,
+                                tint = RoyalGold,
+                                modifier = Modifier.size(48.dp)
+                            )
+                        }
+
+                        Spacer(Modifier.height(20.dp))
+
+                        Text(
+                            "LYNKO",
+                            color = Color.White,
+                            fontSize = 27.sp,
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 3.sp
+                        )
+
+                        Spacer(Modifier.height(9.dp))
+
+                        Text(
+                            "اختر محادثة للبدء",
+                            color = Color.LightGray,
+                            fontSize = 15.sp
+                        )
+
+                        Spacer(Modifier.height(5.dp))
+
+                        Text(
+                            "Connect Without Limits",
+                            color = Color.Gray,
+                            fontSize = 12.sp
                         )
                     }
                 }
             }
         }
-    ) { padding ->
-        Box(Modifier.fillMaxSize().padding(padding)) {
-            when {
-                showOwner -> OwnerPanel()
-                activeFriend != null && activeConversation != null ->
-                    ChatScreen(activeFriend!!, activeConversation!!)
-                selectedTab == AppTab.Chats ->
-                    ChatsScreen { friend, conversationId -> activeFriend = friend; activeConversation = conversationId }
-                selectedTab == AppTab.Friends ->
-                    FriendsScreen { friend ->
-                        val myId = uid ?: return@FriendsScreen
-                        val participants = listOf(myId, friend.uid).sorted()
-                        val conversationId = participants.joinToString("_")
-                        val ref = FirebaseFirestore.getInstance().collection("conversations").document(conversationId)
-                        ref.get().addOnSuccessListener { document ->
-                            if (document.exists()) {
-                                activeFriend = friend; activeConversation = conversationId
-                            } else {
-                                val data = hashMapOf<String, Any>(
-                                    "participants" to participants,
-                                    "lastMessage" to "",
-                                    "createdAt" to FieldValue.serverTimestamp(),
-                                    "lastMessageAt" to FieldValue.serverTimestamp()
+    } else {
+        // واجهة الهاتف
+        Scaffold(
+            topBar = {
+                CenterAlignedTopAppBar(
+                    title = {
+                        Text(
+                            activeFriend?.username ?: "LYNKO",
+                            fontWeight = FontWeight.Bold,
+                            color = Ink
+                        )
+                    },
+                    navigationIcon = {
+                        if (activeFriend != null) {
+                            IconButton(onClick = {
+                                activeFriend = null
+                                activeConversation = null
+                            }) {
+                                Icon(Icons.Default.ArrowBack, "رجوع")
+                            }
+                        } else {
+                            BrandMark(
+                                Modifier
+                                    .padding(start = 12.dp)
+                                    .size(34.dp)
+                            )
+                        }
+                    },
+                    actions = {
+                        if (isOwner && activeFriend == null) {
+                            IconButton(onClick = { showOwner = true }) {
+                                Icon(
+                                    Icons.Default.Star,
+                                    "OWNER ELITE",
+                                    tint = RoyalGold
                                 )
-                                ref.set(data).addOnSuccessListener {
-                                    activeFriend = friend; activeConversation = conversationId
-                                }
                             }
                         }
+
+                        IconButton(onClick = onLogout) {
+                            Icon(Icons.Default.Logout, "تسجيل الخروج")
+                        }
                     }
-                selectedTab == AppTab.Groups ->
-                    EmptyState(Icons.Default.Groups, "المجموعات", "ستتوفر المجموعات في المرحلة القادمة.")
-                else -> ProfileScreen(onLogout)
+                )
+            },
+            bottomBar = {
+                if (activeFriend == null) {
+                    NavigationBar(containerColor = Color.White) {
+                        AppTab.values().forEach { tab ->
+                            val icon = when (tab) {
+                                AppTab.Chats -> Icons.Default.Chat
+                                AppTab.Friends -> Icons.Default.People
+                                AppTab.Groups -> Icons.Default.Groups
+                                AppTab.Profile -> Icons.Default.Person
+                            }
+
+                            NavigationBarItem(
+                                selected = selectedTab == tab,
+                                onClick = { onTabSelected(tab) },
+                                icon = { Icon(icon, null) },
+                                label = { Text(tab.title) }
+                            )
+                        }
+                    }
+                }
+            }
+        ) { padding ->
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(padding)
+            ) {
+                if (
+                    activeFriend != null &&
+                    activeConversation != null
+                ) {
+                    ChatScreen(
+                        activeFriend!!,
+                        activeConversation!!
+                    )
+                } else {
+                    TabContent()
+                }
             }
         }
     }
