@@ -2119,3 +2119,233 @@ private fun ownerFieldColors() = OutlinedTextFieldDefaults.colors(
 private fun ownerOutlinedColors() = ButtonDefaults.outlinedButtonColors(
     contentColor = RoyalGold
 )
+
+@Composable
+private fun ChatsScreen(
+    onOpenChat: (LynkoUser, String) -> Unit
+) {
+    val db = remember { FirebaseFirestore.getInstance() }
+    val uid = FirebaseAuth.getInstance().currentUser?.uid
+
+    var conversations by remember {
+        mutableStateOf<List<LynkoConversation>>(emptyList())
+    }
+    var loading by remember { mutableStateOf(true) }
+    var error by remember { mutableStateOf<String?>(null) }
+    var search by remember { mutableStateOf("") }
+
+    DisposableEffect(uid) {
+        if (uid == null) {
+            loading = false
+            error = "يرجى تسجيل الدخول أولاً."
+            onDispose { }
+        } else {
+            val listener = db.collection("conversations")
+                .whereArrayContains("participants", uid)
+                .addSnapshotListener { snapshot, exception ->
+
+                    if (exception != null) {
+                        loading = false
+                        error = exception.localizedMessage
+                            ?: "تعذر تحميل المحادثات."
+                        return@addSnapshotListener
+                    }
+
+                    val documents = snapshot?.documents.orEmpty()
+
+                    if (documents.isEmpty()) {
+                        conversations = emptyList()
+                        loading = false
+                        error = null
+                        return@addSnapshotListener
+                    }
+
+                    loading = true
+                    error = null
+
+                    val loaded = mutableListOf<LynkoConversation>()
+                    var remaining = documents.size
+
+                    documents.forEach { doc ->
+                        val participants =
+                            doc.get("participants") as? List<*>
+
+                        val friendId = participants
+                            ?.filterIsInstance<String>()
+                            ?.firstOrNull { it != uid }
+
+                        if (friendId == null) {
+                            remaining--
+
+                            if (remaining == 0) {
+                                conversations = loaded.toList()
+                                loading = false
+                            }
+                        } else {
+                            db.collection("publicProfiles")
+                                .document(friendId)
+                                .get()
+                                .addOnCompleteListener { task ->
+
+                                    val name = if (task.isSuccessful) {
+                                        task.result
+                                            ?.getString("username")
+                                            ?: "مستخدم LYNKO"
+                                    } else {
+                                        "مستخدم LYNKO"
+                                    }
+
+                                    loaded.add(
+                                        LynkoConversation(
+                                            id = doc.id,
+                                            friendId = friendId,
+                                            friendName = name,
+                                            lastMessage = doc.getString(
+                                                "lastMessage"
+                                            ) ?: ""
+                                        )
+                                    )
+
+                                    remaining--
+
+                                    if (remaining == 0) {
+                                        conversations = loaded.toList()
+                                        loading = false
+                                    }
+                                }
+                        }
+                    }
+                }
+
+            onDispose {
+                listener.remove()
+            }
+        }
+    }
+
+    val filtered = conversations.filter {
+        it.friendName.contains(search, ignoreCase = true) ||
+            it.lastMessage.contains(search, ignoreCase = true)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Paper)
+            .padding(14.dp)
+    ) {
+        Text(
+            text = "المحادثات",
+            fontSize = 27.sp,
+            fontWeight = FontWeight.Bold,
+            color = Ink
+        )
+
+        Spacer(Modifier.height(14.dp))
+
+        OutlinedTextField(
+            value = search,
+            onValueChange = { search = it },
+            modifier = Modifier.fillMaxWidth(),
+            singleLine = true,
+            placeholder = {
+                Text("ابحث في المحادثات")
+            },
+            leadingIcon = {
+                Icon(Icons.Default.Search, contentDescription = "بحث")
+            },
+            shape = RoundedCornerShape(15.dp)
+        )
+
+        Spacer(Modifier.height(12.dp))
+
+        if (loading) {
+            LinearProgressIndicator(
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+
+        error?.let {
+            Text(
+                text = it,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.padding(vertical = 8.dp)
+            )
+        }
+
+        if (!loading && filtered.isEmpty()) {
+            EmptyState(
+                icon = Icons.Default.Chat,
+                title = "لا توجد محادثات",
+                subtitle = "ابدأ محادثة مع أحد أصدقائك."
+            )
+        }
+
+        LazyColumn(
+            modifier = Modifier.fillMaxSize(),
+            verticalArrangement = Arrangement.spacedBy(9.dp)
+        ) {
+            items(
+                items = filtered,
+                key = { it.id }
+            ) { chat ->
+
+                Card(
+                    onClick = {
+                        onOpenChat(
+                            LynkoUser(
+                                uid = chat.friendId,
+                                username = chat.friendName
+                            ),
+                            chat.id
+                        )
+                    },
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(17.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = Color.White
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Avatar(48.dp)
+
+                        Spacer(Modifier.width(12.dp))
+
+                        Column(
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = chat.friendName,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                color = Ink
+                            )
+
+                            Spacer(Modifier.height(4.dp))
+
+                            Text(
+                                text = chat.lastMessage.ifBlank {
+                                    "ابدأ المحادثة الآن"
+                                },
+                                color = Muted,
+                                fontSize = 13.sp,
+                                maxLines = 1
+                            )
+                        }
+
+                        Icon(
+                            Icons.Default.ChevronRight,
+                            contentDescription = null,
+                            tint = Muted
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
